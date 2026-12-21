@@ -26,7 +26,8 @@ const METHOD = { Kotko:'KO/TKO', Ko:'KO/TKO', Tko:'KO/TKO', Submission:'서브�
 const $ = (s, r=document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const keyOf = n => String(n||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean).sort().join(' ');
-const kst = (d, o) => new Intl.DateTimeFormat('ko-KR', { timeZone:'Asia/Seoul', ...o }).format(new Date(d));
+const H24 = () => { try { return localStorage.getItem('corner:h24') === 'true'; } catch { return false; } };
+const kst = (d, o) => new Intl.DateTimeFormat('ko-KR', { timeZone:'Asia/Seoul', ...(o && o.hour && !o.hourCycle && H24() ? { hourCycle:'h23' } : {}), ...o }).format(new Date(d));
 const dayISO = s => s.length === 10 ? s + 'T12:00:00+09:00' : s;
 const ymd = d => d.toISOString().slice(0,10).replace(/-/g,'');
 const store = {
@@ -1368,7 +1369,7 @@ function checkFavNew(){
 }
 
 /* ───────── 햅틱 · 알림 */
-const buzz = (ms = 8) => { try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(ms); } catch {} };
+const buzz = (ms = 8) => { try { if (localStorage.getItem('corner:nohaptic') === 'true' || document.body.classList.contains('calm-h')) return; if (navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(ms); } catch {} };
 function notify(title, body){
   try {
     if (!store.get('notif') || !('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
@@ -1887,6 +1888,646 @@ setInterval(() => { if (!$('#sync').classList.contains('busy')) setSync(); }, 15
   ['copy','cut','selectstart','dragstart'].forEach(n => document.addEventListener(n, e => { if (!editable(e.target)) e.preventDefault(); }));
   document.addEventListener('contextmenu', e => { if (!editable(e.target)) e.preventDefault(); });
 })();
+
+/* ═════════ 코너 확장팩: 일정·대회·매치업·선수·결과·뉴스·챔피언·레전드·MY·설정·가이드·퀴즈·업적 ═════════ */
+const X = { v:'18' };
+const sget = (k, d) => { const v = store.get(k); return v == null ? d : v; };
+const KDAY = d => kst(d, { year:'numeric', month:'2-digit', day:'2-digit' });
+const daysTo = d => Math.ceil((new Date(d) - Date.now()) / 864e5);
+const sheetSave = () => { const top = sheetStack[sheetStack.length - 1]; if (top && $('#sheet').classList.contains('on')) top.html = $('#sheetBody').innerHTML; };
+const xEsc = esc;
+const hasKor = e => e.fights.some(f => isKR(f.a) || isKR(f.b));
+const hasTitle = e => e.fights.some(f => titleOf(f, e));
+const hasFav = e => e.fights.some(f => state.favs.has(keyOf(f.a.name)) || state.favs.has(keyOf(f.b.name)));
+const ico = {
+  bell:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>',
+  copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  dice:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/><circle cx="15" cy="9" r="1.2" fill="currentColor"/><circle cx="9" cy="15" r="1.2" fill="currentColor"/></svg>',
+  up:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  book:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/></svg>',
+  quiz:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><circle cx="12" cy="17" r=".8" fill="currentColor"/></svg>',
+  key:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>'
+};
+
+/* ── 방문 기록 · 업적 카운터 */
+const CNT = sget('cnt', {});
+const bump = (k, n = 1) => { CNT[k] = (CNT[k] || 0) + n; store.set('cnt', CNT); };
+(() => {
+  const today = KDAY(Date.now()), v = sget('visit', { last:'', streak:0, best:0, days:0 });
+  if (v.last !== today) {
+    const y = KDAY(Date.now() - 864e5);
+    v.streak = v.last === y ? v.streak + 1 : 1; v.best = Math.max(v.best || 0, v.streak); v.days = (v.days || 0) + 1; X.prevVisit = v.at || 0; v.last = today;
+  } else X.prevVisit = v.at || 0;
+  v.at = Date.now(); store.set('visit', v); X.visit = v;
+  const h = +kst(Date.now(), { hour:'numeric', hourCycle:'h23' }).replace(/\D/g, '');
+  if (h >= 0 && h < 6) { CNT.night = 1; store.set('cnt', CNT); }
+})();
+
+/* ── 설정 적용 */
+const SET = () => sget('xset', {});
+function setX(k, v){ const s = SET(); s[k] = v; store.set('xset', s); applyX(); }
+function applyX(){
+  const s = SET(), b = document.body;
+  b.classList.toggle('fs-s', s.fs === 's'); b.classList.toggle('fs-l', s.fs === 'l'); b.classList.toggle('fs-xl', s.fs === 'xl');
+  b.classList.toggle('calm', !!s.calm); b.classList.toggle('nospoil', !!s.spoil);
+  try { localStorage.setItem('corner:h24', s.h24 ? 'true' : 'false'); localStorage.setItem('corner:nohaptic', s.nohap ? 'true' : 'false'); } catch {}
+  wakeCheck();
+}
+let wakeLock = null;
+async function wakeCheck(){
+  const want = !!SET().wake && state.live.length > 0 && !document.hidden;
+  try { if (want && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } else if (!want && wakeLock) { await wakeLock.release(); wakeLock = null; } } catch { wakeLock = null; }
+}
+function timeTheme(){
+  if (store.get('theme') !== 'time') return;
+  const h = +kst(Date.now(), { hour:'numeric', hourCycle:'h23' }).replace(/\D/g, '');
+  document.documentElement.dataset.theme = (h >= 19 || h < 7) ? 'dark' : 'light';
+}
+const _setTheme = setTheme;
+setTheme = function(k){ if (k === 'time') { store.set('theme', 'time'); timeTheme(); redrawMy(); buzz(); return; } _setTheme(k); };
+timeTheme(); setInterval(timeTheme, 5 * 60e3);
+const st0 = sget('xset', {}).start;
+if (!location.hash && st0) { const t = st0 === 'last' ? sget('lastTab', 'schedule') : st0; if (TITLES[t] && t !== 'schedule') try { history.replaceState(null, '', '#' + t); } catch {} }
+if (sget('xset', {}).keepOrg && store.get('schedOrg')) state.schedOrg = store.get('schedOrg');
+
+/* ── 경기 알림 (매치업에서 켜기) */
+const ALERTS = sget('alerts', {});
+const saveAlerts = () => store.set('alerts', ALERTS);
+function toggleAlert(key){
+  const h = findFight(key); if (!h) return;
+  if (ALERTS[key]) { delete ALERTS[key]; toast('경기 알림을 껐어요'); }
+  else { ALERTS[key] = { a:h.f.a.name, b:h.f.b.name, date:h.f.date || h.e.date, ev:evName(h.e) }; toast('경기 시작 10분 전과 결과가 나오면 알려 드려요'); bump('alerts'); }
+  saveAlerts(); buzz(10);
+  document.querySelectorAll(`[data-x="alert"][data-k="${key}"]`).forEach(b => { b.setAttribute('aria-pressed', !!ALERTS[key]); b.lastChild.textContent = ALERTS[key] ? '알림 켜짐' : '경기 알림'; });
+  sheetSave(); if (state.tab === 'schedule') renderSchedule(); setBadge();
+}
+function alertTick(){
+  Object.entries(ALERTS).forEach(([k, a]) => {
+    const h = findFight(k), t = new Date(h ? (h.f.date || h.e.date) : a.date).getTime(), left = t - Date.now();
+    if (!a.pre && left > 0 && left < 10 * 60e3) { a.pre = 1; const m = `곧 시작: ${disp(a.a)} vs ${disp(a.b)}`; toast(m); notify('10분 뒤 경기 시작', m); }
+    if (h?.f.done && !a.res) { a.res = 1; const w = h.f.a.w ? h.f.a : h.f.b.w ? h.f.b : null; const m = w ? `${disp(w.name)} 승리${h.f.method ? ' · ' + h.f.method : ''}` : '무승부/무효'; notify(`${disp(a.a)} vs ${disp(a.b)} 결과`, m); if (!SET().spoil) toast(`결과: ${m}`); }
+    if (left < -3 * 864e5) delete ALERTS[k];
+  });
+  saveAlerts(); setBadge();
+}
+function setBadge(){
+  try { const n = Object.values(ALERTS).filter(a => { const l = new Date(a.date) - Date.now(); return l > -6 * 36e5 && l < 864e5; }).length;
+    if (navigator.setAppBadge) n ? navigator.setAppBadge(n) : navigator.clearAppBadge(); } catch {}
+}
+setInterval(alertTick, 30e3);
+
+/* ── 승리 방법 예측 */
+function howOf(D, O){
+  const r = D?.rec, o = O?.rec; if (!r?.w) return null;
+  const box = !!D?.boxing;
+  let ko = (r.ko || 0) / r.w, sub = box ? 0 : (r.sub || 0) / r.w;
+  if (o && o.l >= 3) { ko = ko * .6 + ((o.lko || 0) / o.l) * .4; sub = box ? 0 : sub * .6 + ((o.lsub || 0) / o.l) * .4; }
+  ko = Math.min(.92, ko); sub = Math.min(.92 - ko, sub);
+  const dec = Math.max(0, 1 - ko - sub);
+  return { ko: Math.round(ko * 100), sub: Math.round(sub * 100), dec: 100 - Math.round(ko * 100) - Math.round(sub * 100), raw: { ko, sub, dec } };
+}
+function howHTML(f, e, A, B){
+  const w = winProb(f, e, A, B), ha = howOf(A, B), hb = howOf(B, A); if (!w || (!ha && !hb)) return '';
+  const row = (h, s, c, p) => h ? `<div class="how-r ${c}"><div class="how-n"><b>${xEsc(disp(s.name))}</b><span>승리할 때 (${p}%)</span></div>
+      <div class="how-bar"><i class="k" style="width:${h.ko}%"></i><i class="s" style="width:${h.sub}%"></i><i class="d" style="width:${h.dec}%"></i></div>
+      <div class="how-l"><span><i class="k"></i>KO·TKO ${h.ko}%</span>${h.sub ? `<span><i class="s"></i>서브미션 ${h.sub}%</span>` : ''}<span><i class="d"></i>판정 ${h.dec}%</span></div></div>` : '';
+  const pd = ha && hb ? Math.round((w.a / 100) * ha.raw.dec * 100 + (w.b / 100) * hb.raw.dec * 100) : null;
+  const pk = ha && hb ? Math.round((w.a / 100) * ha.raw.ko * 100 + (w.b / 100) * hb.raw.ko * 100) : null;
+  return `<div class="card-sec">승리 방법 예측</div><div class="how">${row(ha, f.a, 'a', w.a)}${row(hb, f.b, 'b', w.b)}
+    ${pd != null ? `<div class="how-sum"><div><b>${100 - pd}%</b><span>피니시로 끝날 확률</span></div><div><b>${pd}%</b><span>판정까지 갈 확률</span></div><div><b>${pk}%</b><span>KO·TKO 확률</span></div></div>` : ''}
+    <p class="wp-note">각 선수의 승리 방법 비율과 상대의 패배 방법 비율을 섞어 계산했어요.</p></div>`;
+}
+/* 공통 상대 */
+function commonHTML(f, A, B){
+  if (!A?.hist?.length || !B?.hist?.length) return '';
+  const m = new Map(); A.hist.forEach(x => { const k = keyOf(x.opp); if (!m.has(k)) m.set(k, { opp:x.opp, a:[], b:[] }); m.get(k).a.push(x.res); });
+  B.hist.forEach(x => { const k = keyOf(x.opp); if (m.has(k)) m.get(k).b.push(x.res); });
+  const list = [...m.values()].filter(x => x.b.length && !same(x.opp, f.a.name) && !same(x.opp, f.b.name)).slice(0, 8);
+  if (!list.length) return '';
+  const r = a => a.map(x => `<i class="${x === 'W' ? 'w' : x === 'L' ? 'l' : 'd'}">${x === 'W' ? '승' : x === 'L' ? '패' : '무'}</i>`).join('');
+  return `<div class="card-sec">공통 상대 · ${list.length}명</div><div class="cmn"><div class="cmn-h"><b class="a">${xEsc(disp(f.a.name))}</b><span></span><b class="b">${xEsc(disp(f.b.name))}</b></div>
+    ${list.map(x => `<button class="cmn-r" data-f="${xEsc(x.opp)}"><span class="form">${r(x.a)}</span><span class="o">${xEsc(disp(x.opp))}</span><span class="form rtl">${r(x.b)}</span></button>`).join('')}</div>`;
+}
+/* 신체 비교 그래픽 */
+function bodyHTML(f, A, B){
+  const ha = cmOf(bioVal(A, '키')), hb = cmOf(bioVal(B, '키')), ra = cmOf(bioVal(A, '리치')), rb = cmOf(bioVal(B, '리치'));
+  if (!(ha && hb) && !(ra && rb)) return '';
+  const col = (v, mx, c, lab) => `<div class="bd-c ${c}"><div class="bd-v" style="height:${Math.round(40 + (v - mx + 30) / 30 * 60)}%"><b>${v}</b></div><span>${lab}</span></div>`;
+  const pair = (x, y, lab) => { if (!(x && y)) return ''; const mx = Math.max(x, y); return `<div class="bd-g"><div class="bd-cols">${col(x, mx, 'a', '')}${col(y, mx, 'b', '')}</div><small>${lab} ${x === y ? '같음' : `${Math.abs(x - y)}cm 차이`}</small></div>`; };
+  return `<div class="card-sec">신체 비교</div><div class="bd"><div class="bd-k"><span class="a">${xEsc(disp(f.a.name))}</span><span class="b">${xEsc(disp(f.b.name))}</span></div><div class="bd-row">${pair(ha, hb, '키')}${pair(ra, rb, '리치')}</div></div>`;
+}
+
+/* ── 예측: 방법까지 고르기 · 점수제 */
+const HOW = { ko:'KO·TKO', sub:'서브미션', dec:'판정' };
+const howOfMethod = m => /KO/.test(m || '') ? 'ko' : /서브/.test(m || '') ? 'sub' : /판정/.test(m || '') ? 'dec' : '';
+const ptsOf = p => p.res !== 'hit' ? 0 : 10 + (p.how && p.how === howOfMethod(p.method) ? 5 : 0) + (p.wp != null && p.wp < 40 ? 5 : 0);
+const totalPts = () => Object.values(state.picks).reduce((s, p) => s + ptsOf(p), 0);
+const tierOf = n => n >= 300 ? ['다이아', 'dia'] : n >= 150 ? ['플래티넘', 'pla'] : n >= 70 ? ['골드', 'gold'] : n >= 30 ? ['실버', 'silver'] : ['브론즈', 'bronze'];
+const _setPick = setPick;
+setPick = function(key, side){
+  _setPick(key, side);
+  const p = state.picks[key], h = findFight(key);
+  if (p && h) { const w = wpOf(h.e, h.f); p.wp = w ? (side === 'a' ? w.a : w.b) : null; savePicks(); bump('picks'); }
+  refreshPicks(key);
+};
+function setHow(key, how){
+  const p = state.picks[key]; if (!p) return toast('먼저 이길 선수를 골라 주세요');
+  const h = findFight(key); if (h && !canPick(h.f)) return toast('시작된 경기는 바꿀 수 없어요');
+  p.how = p.how === how ? '' : how; savePicks(); buzz(8); refreshPicks(key);
+  if (p.how) toast(`${disp(p[p.side])} ${HOW[how]} 승리로 예측했어요`);
+}
+const _pickBox = pickBox;
+pickBox = function(key){
+  let s = _pickBox(key); const p = state.picks[key], h = findFight(key); if (!h) return s;
+  const open = canPick(h.f);
+  let extra = '';
+  if (p && (open || p.how)) {
+    extra = `<div class="pk-how"><span>어떻게 이길까요? <small>맞히면 +5점</small></span><div>${Object.entries(HOW).map(([k, l]) => `<button ${open ? `data-x="how" data-k="${key}" data-h="${k}"` : 'disabled'} aria-pressed="${p.how === k}" class="${p.how === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+  }
+  if (p?.res) { const pt = ptsOf(p); extra += `<div class="pk-pts ${pt ? 'ok' : ''}">${pt ? `+${pt}점${p.how && p.how === howOfMethod(p.method) ? ' · 방법 적중' : ''}${p.wp != null && p.wp < 40 && p.res === 'hit' ? ' · 언더독 보너스' : ''}` : '0점'}</div>`; }
+  else if (p && p.wp != null) extra += `<div class="pk-pts">맞히면 ${10 + (p.wp < 40 ? 5 : 0)}점${p.how ? ' + 방법 5점' : ''}${p.wp < 40 ? ' · 언더독 보너스 포함' : ''}</div>`;
+  return extra ? s.replace(/<\/div>$/, extra + '</div>') : s;
+};
+
+/* ── 대회 화면 확장 */
+function evPickBar(e){
+  const fs = e.fights.filter(f => f.a.name !== '미정' && f.b.name !== '미정'), open = fs.filter(canPick);
+  if (!fs.length) return '';
+  const n = fs.filter(f => state.picks[muKey(e, f)]).length;
+  const wps = fs.filter(f => !f.done).map(f => ({ f, w: wpOf(e, f) })).filter(x => x.w);
+  const close = wps.slice().sort((x, y) => Math.abs(x.w.a - 50) - Math.abs(y.w.a - 50))[0];
+  const big = wps.slice().sort((x, y) => Math.abs(y.w.a - 50) - Math.abs(x.w.a - 50))[0];
+  const fin = wps.reduce((s, x) => { const A = preDetail(x.f.a), B = preDetail(x.f.b), ha = howOf(A, B), hb = howOf(B, A); return ha && hb ? s + (x.w.a / 100) * (1 - ha.raw.dec) + (x.w.b / 100) * (1 - hb.raw.dec) : s; }, 0);
+  const finN = wps.filter(x => { const A = preDetail(x.f.a), B = preDetail(x.f.b); return howOf(A, B) && howOf(B, A); }).length;
+  const card = (lab, x, sub) => x ? `<button class="evs-c" data-mu="${muKey(e, x.f)}"><small>${lab}</small><b>${xEsc(disp(x.f.a.name))} vs ${xEsc(disp(x.f.b.name))}</b><span>${sub(x.w)}</span></button>` : '';
+  return `<div class="evx">
+    ${open.length ? `<div class="evp"><div class="evp-h"><b>내 예측 ${n}/${fs.length}</b><span>${n === fs.length ? '모든 경기를 예측했어요' : `남은 ${fs.length - n}경기`}</span></div>
+      <div class="evp-bar"><i style="width:${Math.round(n / fs.length * 100)}%"></i></div>
+      <div class="evp-a"><button class="chip" data-x="autopick" data-k="${e.lg}:${e.id}">남은 경기 승률 높은 쪽으로 채우기</button>${n ? `<button class="chip ghost" data-x="clearev" data-k="${e.lg}:${e.id}">이 대회 예측 지우기</button>` : ''}</div></div>` : ''}
+    ${wps.length >= 2 ? `<div class="evs">${card('최대 접전', close, w => `${w.a}% : ${w.b}%`)}${big !== close ? card('가장 큰 격차', big, w => `${Math.max(w.a, w.b)}% 우세`) : ''}${finN >= 3 ? `<div class="evs-c st"><small>예상 피니시</small><b>약 ${Math.round(fin / finN * wps.length)}경기</b><span>${wps.length}경기 중 · 기록 기준</span></div>` : ''}</div>` : ''}
+    <div class="evp-a"><button class="chip" data-x="copycard" data-k="${e.lg}:${e.id}">${ico.copy}대진표 복사</button></div></div>`;
+}
+const _openEvent = openEvent;
+openEvent = function(key){
+  _openEvent(key);
+  const e = EVENTS.get(key); if (!e || !$('#sheet').classList.contains('on')) return;
+  const sec = [...$('#sheetBody').querySelectorAll('.card-sec')].find(x => x.textContent === '대진표');
+  if (sec) sec.insertAdjacentHTML('beforebegin', evPickBar(e));
+  const fights = [...$('#sheetBody').querySelectorAll('.group > .fight')];
+  if (fights.length >= 8) { fights[0].insertAdjacentHTML('beforebegin', '<div class="card-div">메인 카드</div>'); fights[5].insertAdjacentHTML('beforebegin', '<div class="card-div">언더카드</div>'); }
+  sheetSave();
+};
+function autoPick(evKey){
+  const e = EVENTS.get(evKey); if (!e) return; let n = 0;
+  e.fights.forEach(f => { const k = muKey(e, f); if (!canPick(f) || state.picks[k]) return; const w = wpOf(e, f); if (!w) return; const side = w.a >= w.b ? 'a' : 'b';
+    state.picks[k] = { side, a:f.a.name, b:f.b.name, date:f.date || e.date, ev:evName(e), lg:e.lg, at:Date.now(), wp: side === 'a' ? w.a : w.b }; n++; });
+  savePicks(); bump('picks', n); toast(n ? `${n}경기를 승률 높은 쪽으로 예측했어요` : '채울 경기가 없어요'); buzz(14);
+  redrawEvX(e);
+}
+function redrawEvX(e){ e.fights.forEach(f => refreshPicks(muKey(e, f))); const x = $('#sheetBody .evx'); if (x) x.outerHTML = evPickBar(e); sheetSave(); if (state.tab === 'schedule') renderSchedule(); }
+function clearEv(evKey, t){
+  if (!t.dataset.armed) { t.dataset.armed = 1; t.textContent = '한 번 더 누르면 지워요'; return setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = '이 대회 예측 지우기'; } }, 3000); }
+  const e = EVENTS.get(evKey); if (!e) return; e.fights.forEach(f => { const k = muKey(e, f); if (state.picks[k] && !state.picks[k].res) delete state.picks[k]; });
+  savePicks(); toast('이 대회 예측을 지웠어요'); redrawEvX(e);
+}
+async function copyCard(evKey){
+  const e = EVENTS.get(evKey); if (!e) return;
+  const lines = [`${evName(e)}`, `${kst(e.date, { year:'numeric', month:'long', day:'numeric', weekday:'short', hour:'numeric', minute:'2-digit' })} KST`, ''];
+  e.fights.slice().reverse().forEach((f, i) => { const w = wpOf(e, f), r = f.done ? (f.a.w ? ` → ${disp(f.a.name)} 승` : f.b.w ? ` → ${disp(f.b.name)} 승` : '') + (f.method ? ` (${f.method})` : '') : w && !SET().spoil ? ` · 예상 ${w.a}:${w.b}` : '';
+    lines.push(`${i === 0 ? '[메인] ' : ''}${disp(f.a.name)} vs ${disp(f.b.name)} · ${wc(f.wc)}${SET().spoil && f.done ? '' : r}`); });
+  lines.push('', '코너 · ' + location.origin + location.pathname);
+  try { await navigator.clipboard.writeText(lines.join('\n')); toast('대진표를 복사했어요'); bump('share'); } catch { toast('복사할 수 없는 환경이에요'); }
+}
+
+/* ── 매치업 화면 확장 */
+function muExtra(key, A, B){
+  const h = findFight(key); if (!h) return '';
+  const { e, f } = h;
+  const al = !f.done ? `<div class="mu-act"><button class="chip" data-x="alert" data-k="${key}" aria-pressed="${!!ALERTS[key]}">${ico.bell}<span>${ALERTS[key] ? '알림 켜짐' : '경기 알림'}</span></button></div>` : '';
+  return `${al}<div id="muHow">${!f.done ? howHTML(f, e, A, B) : ''}</div><div id="muBody">${bodyHTML(f, A, B)}</div><div id="muCmn">${commonHTML(f, A, B)}</div>`;
+}
+const _openMatchup = openMatchup;
+openMatchup = function(key){
+  _openMatchup(key);
+  if (!$('#muTot')) return;
+  const h = findFight(key); if (!h) return;
+  const A = preDetail(h.f.a), B = preDetail(h.f.b);
+  const anchor = $('#muH2h'); if (anchor) anchor.insertAdjacentHTML('afterend', muExtra(key, A, B));
+  sheetSave(); X.muKey = key;
+};
+const _refreshWP = refreshWP;
+refreshWP = function(key){
+  _refreshWP(key);
+  if (X.muKey !== key || !$('#muHow')) return;
+  const h = findFight(key); if (!h) return; const d = WPD.get(key) || [], A = d[0] || preDetail(h.f.a), B = d[1] || preDetail(h.f.b);
+  if (!h.f.done) $('#muHow').innerHTML = howHTML(h.f, h.e, A, B);
+  $('#muBody').innerHTML = bodyHTML(h.f, A, B); $('#muCmn').innerHTML = commonHTML(h.f, A, B); sheetSave();
+};
+
+/* ── 선수 화면 확장 */
+const MEMO = sget('memo', {});
+function careerHTML(D){
+  const h = (D?.hist || []).filter(x => /^\d{4}/.test(x.date || ''));
+  if (h.length < 3) return '';
+  const by = new Map(); h.forEach(x => { const y = +x.date.slice(0, 4); const o = by.get(y) || { w:0, l:0, d:0 }; x.res === 'W' ? o.w++ : x.res === 'L' ? o.l++ : o.d++; by.set(y, o); });
+  const ys = [...by.keys()], y0 = Math.min(...ys), y1 = Math.max(...ys), yrs = []; for (let y = y0; y <= y1; y++) yrs.push(y);
+  const mx = Math.max(1, ...[...by.values()].map(o => Math.max(o.w, o.l + o.d))), W = 100 / yrs.length;
+  const bars = yrs.map((y, i) => { const o = by.get(y) || { w:0, l:0, d:0 }, x = i * W + W * .18, bw = W * .64;
+    return `<rect x="${x}" y="${50 - o.w / mx * 44}" width="${bw}" height="${o.w / mx * 44}" rx="1" class="w"/><rect x="${x}" y="51" width="${bw}" height="${(o.l + o.d) / mx * 44}" rx="1" class="l"/>`; }).join('');
+  const stp = Math.ceil(yrs.length / 7), lbl = yrs.filter((y, i) => i % stp === 0 || (y === y1 && (yrs.length - 1) % stp >= Math.ceil(stp / 2))).map(y => `<span style="left:${(yrs.indexOf(y) + .5) * W}%">${String(y).slice(2)}</span>`).join('');
+  const asc = h.slice().reverse(); let best = 0, cur = 0; asc.forEach(x => { cur = x.res === 'W' ? cur + 1 : 0; best = Math.max(best, cur); });
+  const yr = h.filter(x => Date.now() - new Date(x.date) < 365 * 864e5).length;
+  const gap = Math.floor((Date.now() - new Date(h[0].date)) / 864e5);
+  const fins = h.filter(x => x.res === 'W' && /KO|서브|Sub|TKO/i.test(x.method || '') && +x.rd);
+  const avgR = fins.length ? (fins.reduce((s, x) => s + +x.rd, 0) / fins.length).toFixed(1) : '—';
+  return `<div class="card-sec">커리어 그래프 · ${y0}–${y1}</div><div class="cg"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="연도별 승패">${bars}<line x1="0" x2="100" y1="50.5" y2="50.5"/></svg><div class="cg-x">${lbl}</div><div class="cg-k"><span><i class="w"></i>승</span><span><i class="l"></i>패·무</span></div></div>
+    <div class="stats my4 ins"><div class="stat"><b>${best}</b><small>최다 연승</small></div><div class="stat"><b>${yr}</b><small>최근 1년 경기</small></div><div class="stat"><b>${gap < 0 ? 0 : gap > 999 ? Math.round(gap / 365) + '년' : gap + '일'}</b><small>마지막 경기 후</small></div><div class="stat"><b>${avgR}</b><small>평균 피니시 R</small></div></div>`;
+}
+function rankNear(n){
+  const r = rankOf(n); if (!r) return '';
+  const g = (UFC.rankings || []).find(x => !x.p4p && x.div === r.div); if (!g) return '';
+  const all = [...(g.champ ? [{ name:g.champ.name, rank:'C' }] : []), ...(g.list || []).map(x => ({ name:x.name, rank:x.rank }))];
+  const i = all.findIndex(x => same(x.name, n)); if (i < 0) return '';
+  const part = all.slice(Math.max(0, i - 2), i + 3);
+  return `<div class="card-sec">UFC ${xEsc(r.div)} 랭킹 주변</div><div class="group">${part.map(x => `<button class="row rn${same(x.name, n) ? ' me' : ''}" data-f="${xEsc(x.name)}"><span class="rn-no">${x.rank === 'C' ? 'C' : '#' + x.rank}</span>${avatar(x.name)}<span class="main"><span class="t">${xEsc(disp(x.name))}</span><span class="s">${xEsc(x.name)}</span></span>${chev}</button>`).join('')}</div>`;
+}
+function dreamFor(n, D){
+  const r = rankOf(n); if (!r) return '';
+  const g = (UFC.rankings || []).find(x => !x.p4p && x.div === r.div); if (!g) return '';
+  const fought = new Set((D?.hist || []).map(x => keyOf(x.opp)));
+  const c = [g.champ, ...(g.list || [])].filter(Boolean).filter(x => !same(x.name, n) && !fought.has(keyOf(x.name))).slice(0, 4);
+  if (!c.length) return '';
+  return `<div class="card-sec">아직 붙어 보지 않은 상대</div><div class="chips dream">${c.map(x => `<button class="chip" data-x="vs" data-a="${xEsc(n)}" data-b="${xEsc(x.name)}">vs ${xEsc(disp(x.name))}</button>`).join('')}</div>`;
+}
+function pfTop(n){
+  const nx = nextOf(n), k = keyOf(n);
+  const cd = nx && !nx.f.done && nx.f.state === 'pre' ? `<button class="pf-next" data-mu="${muKey(nx.e, nx.f)}"><div><small>다음 경기까지</small><b>vs ${xEsc(disp(nx.op.name))}</b><span>${xEsc(evName(nx.e))}</span></div><div class="count mini" data-to="${nx.f.date || nx.e.date}"><div><b data-u="d">0</b><small>일</small></div><div><b data-u="h">00</b><small>시간</small></div><div><b data-u="m">00</b><small>분</small></div><div><b data-u="s">00</b><small>초</small></div></div></button>` : '';
+  return cd;
+}
+const memoHTML = n => `<div class="card-sec">내 메모</div><div class="memo"><textarea data-memo="${xEsc(keyOf(n))}" rows="3" maxlength="500" placeholder="이 선수에 대해 기억해 둘 것을 적어 두세요. 이 기기에만 저장돼요.">${xEsc(MEMO[keyOf(n)] || '')}</textarea></div>`;
+const _openFighter = openFighter;
+openFighter = function(n){
+  _openFighter(n);
+  const body = $('#sheetBody'), det = $('#pfDetail'); if (!det) return;
+  const act = body.querySelector('.pf-actions'); if (act) act.insertAdjacentHTML('afterend', pfTop(n));
+  const D0 = preDetail({ name:n });
+  det.insertAdjacentHTML('beforebegin', `<div id="pfCareer">${careerHTML(D0)}</div>${rankNear(n)}<div id="pfDream">${dreamFor(n, D0)}</div>`);
+  body.insertAdjacentHTML('beforeend', memoHTML(n));
+  tickCountdown(); sheetSave();
+  if (X.pfObs) X.pfObs.disconnect();
+  X.pfObs = new MutationObserver(() => { const D = preDetail({ name:n }); const c = $('#pfCareer'), d = $('#pfDream'); if (!c) return X.pfObs.disconnect(); c.innerHTML = careerHTML(D); if (d) d.innerHTML = dreamFor(n, D); sheetSave(); });
+  X.pfObs.observe(det, { childList:true });
+};
+
+/* ── 일정 탭 확장 */
+const QF = new Set();
+function scheduleBanner(){
+  const wk = state.upcoming.filter(e => daysTo(e.date) <= 7 && daysTo(e.date) >= 0), td = state.upcoming.filter(e => dayLabel(e.date) === '오늘');
+  const t = wk.reduce((s, e) => s + e.fights.filter(f => titleOf(f, e)).length, 0), kr = wk.filter(hasKor).length;
+  const v = X.visit, live = state.live.length;
+  const head = live ? `지금 ${live}개 대회가 진행 중이에요` : td.length ? `오늘 ${td.length}개 대회가 열려요` : wk.length ? `이번 주 대회 ${wk.length}개` : '이번 주는 쉬어 가는 주예요';
+  return `<div class="today"><div><small>${kst(Date.now(), { month:'long', day:'numeric', weekday:'long' })}</small><b>${head}</b>
+    <span>${[t ? `타이틀전 ${t}경기` : '', kr ? `한국 선수 출전 ${kr}개 대회` : '', v.streak > 1 ? `${v.streak}일 연속 방문` : ''].filter(Boolean).join(' · ') || '다가오는 경기를 미리 예측해 보세요'}</span></div>
+    <button class="icon-btn" data-x="quiz" aria-label="격투기 퀴즈">${ico.quiz}</button></div>`;
+}
+function alertStrip(){
+  const list = Object.entries(ALERTS).map(([k, a]) => ({ k, a, h: findFight(k) })).filter(x => x.h && !x.h.f.done).sort((x, y) => new Date(x.a.date) - new Date(y.a.date));
+  if (!list.length) return '';
+  return `<div class="section-h"><h2>알림 받는 경기</h2><span>${list.length}경기</span></div><div class="group">${list.map(x => `<button class="row" data-mu="${x.k}"><span class="bell-i">${ico.bell}</span><span class="main"><span class="t">${xEsc(disp(x.a.a))} vs ${xEsc(disp(x.a.b))}</span><span class="s">${kst(x.a.date, { month:'numeric', day:'numeric', weekday:'short', hour:'numeric', minute:'2-digit' })} · ${xEsc(x.a.ev)}</span></span>${chev}</button>`).join('')}</div>`;
+}
+function onThisDay(){
+  const md = KDAY(Date.now()).replace(/\D/g, '').slice(4);
+  const near = d => { const t = new Date(NOW_Y + '-' + d.slice(5) + 'T12:00:00+09:00'); return Math.abs(t - Date.now()) / 864e5; };
+  let l = LEGENDS.filter(x => x.date.slice(5).replace('-', '') === md), lab = '역사 속 오늘';
+  if (!l.length) { l = LEGENDS.filter(x => near(x.date) <= 4); lab = '역사 속 이번 주'; }
+  if (!l.length) return '';
+  const x = l[0];
+  return `<div class="section-h"><h2>${lab}</h2><span>${NOW_Y - +x.date.slice(0, 4)}년 전</span></div><button class="otd" data-legend="${x.i}"><small>${x.date.slice(0, 4)}.${x.date.slice(5, 7)}.${x.date.slice(8, 10)} · ${xEsc(x.org)}</small><b>${xEsc(x.hook)}</b><span>${xEsc(disp(x.a))} ${x.draw ? 'vs' : 'def.'} ${xEsc(disp(x.b))} · ${xEsc(x.method)}</span></button>`;
+}
+function applyQF(){
+  const wrap = $('#upcomingWrap'); if (!wrap) return;
+  wrap.querySelectorAll('.row[data-ev]').forEach(r => { const e = EVENTS.get(r.dataset.ev); const ok = !e || ((!QF.has('title') || hasTitle(e)) && (!QF.has('kor') || hasKor(e)) && (!QF.has('fav') || hasFav(e))); r.hidden = !ok; });
+  wrap.querySelectorAll('.group').forEach(g => { const vis = [...g.querySelectorAll('.row[data-ev]')].some(r => !r.hidden); g.hidden = !vis; const m = g.previousElementSibling; if (m?.classList.contains('month')) m.hidden = !vis; });
+  const none = QF.size && ![...wrap.querySelectorAll('.row[data-ev]')].some(r => !r.hidden);
+  $('#qfEmpty')?.remove(); if (none) wrap.insertAdjacentHTML('beforeend', '<div class="empty" id="qfEmpty"><b>조건에 맞는 대회가 없어요</b>필터를 하나 꺼 보세요.</div>');
+}
+const _renderSchedule = renderSchedule;
+renderSchedule = function(){
+  _renderSchedule();
+  if (SET().keepOrg) store.set('schedOrg', state.schedOrg);
+  const hw = $('#heroWrap'); hw.insertAdjacentHTML('afterbegin', scheduleBanner());
+  const strip = alertStrip(); if (strip) { const sec = hw.querySelector('.section-h'); sec ? sec.insertAdjacentHTML('beforebegin', strip) : hw.insertAdjacentHTML('beforeend', strip); }
+  const up = state.upcoming.filter(e => state.schedOrg === 'all' || e.lg === state.schedOrg);
+  const c = k => up.filter(k === 'title' ? hasTitle : k === 'kor' ? hasKor : hasFav).length;
+  const sh = $('#upcomingWrap .section-h');
+  if (sh && up.length) sh.insertAdjacentHTML('afterend', `<div class="chips qf">${[['title', '타이틀전'], ['kor', '한국 선수'], ['fav', '내 선수']].map(([k, l]) => `<button class="chip" data-x="qf" data-k="${k}" aria-pressed="${QF.has(k)}">${l}<span class="n">${c(k)}</span></button>`).join('')}</div>`);
+  applyQF();
+  if (state.schedOrg === 'all') $('#recentWrap').insertAdjacentHTML('afterbegin', onThisDay());
+  liveMarks();
+};
+const _eventRow = eventRow;
+eventRow = function(e, o = {}){
+  let s = _eventRow(e, o);
+  const res = o.results || e.state === 'post';
+  const done = e.fights.filter(f => f.done && f.method), fin = done.filter(f => /KO|서브/.test(f.method || '')).length;
+  const tag = res ? (done.length && !SET().spoil ? `<span class="evc">피니시 ${fin}/${done.length}</span>` : '') : `<span class="evc">${e.fights.length ? e.fights.length + '경기' : '대진 미정'}${hasKor(e) ? '<em>한국</em>' : ''}${ALERTS && e.fights.some(f => ALERTS[muKey(e, f)]) ? `<em class="b">${ico.bell}</em>` : ''}</span>`;
+  if (res && SET().spoil) s = s.replace(/<span class="s">[\s\S]*?<\/span><\/span>/, '<span class="s">결과를 가렸어요 · 눌러서 대회 보기</span></span>');
+  return s.replace(/<svg class="chev"/, tag + '<svg class="chev"');
+};
+const _tick = tickCountdown;
+tickCountdown = function(){
+  _tick();
+  document.querySelectorAll('.count[data-to]').forEach(el => { const l = new Date(el.dataset.to) - Date.now(); el.classList.toggle('soon', l > 0 && l < 36e5); });
+};
+
+/* ── 결과: 월별 그래프 · 체급별 피니시율 */
+const _seasonHTML = seasonHTML;
+seasonHTML = function(evs, y){
+  const s = _seasonHTML(evs, y); if (!s) return s;
+  const mon = Array(12).fill(0); evs.forEach(e => { const m = +kst(e.date, { month:'numeric' }).replace(/\D/g, ''); if (m) mon[m - 1]++; });
+  const mx = Math.max(1, ...mon);
+  const chart = `<div class="ss-h">월별 대회</div><div class="mbar">${mon.map((n, i) => `<div><i style="height:${Math.round(n / mx * 100)}%"${n ? '' : ' class="z"'}></i><b>${n || ''}</b><span>${i + 1}</span></div>`).join('')}</div>`;
+  const byW = new Map(); evs.forEach(e => e.fights.forEach(f => { if (!f.done || !f.method || !f.wc) return; const k = /catch/i.test(f.wc) ? '계약 체중' : wc(f.wc); const o = byW.get(k) || { n:0, f:0 }; o.n++; if (/KO|서브/.test(f.method)) o.f++; byW.set(k, o); }));
+  const rows = [...byW.entries()].filter(([, o]) => o.n >= 6).map(([k, o]) => ({ k, n:o.n, p: Math.round(o.f / o.n * 100) })).sort((a, b) => b.p - a.p).slice(0, 8);
+  const wtab = rows.length >= 3 ? `<div class="ss-h">체급별 피니시율</div><div class="wfin">${rows.map(r => `<div><span>${xEsc(r.k)}</span><i><b style="width:${r.p}%"></b></i><em>${r.p}%</em></div>`).join('')}</div>` : '';
+  return s.replace(/<\/div>\s*$/, chart + wtab + '</div>');
+};
+
+/* ── 뉴스: 분류 · 읽음 · 새 기사 */
+const READ = new Set(sget('readNews', []));
+let NEWS_CAT = '전체';
+const NCAT = { Announcements:'발표', Results:'경기 결과', 'Weigh-in':'계체', 'Weigh-ins':'계체', 'Fight Preview':'프리뷰', Preview:'프리뷰', Interviews:'인터뷰', Interview:'인터뷰', News:'뉴스', Features:'기획', Feature:'기획', Media:'미디어', Rankings:'랭킹', Recap:'리캡', Video:'영상', Photos:'사진', Press:'보도자료' };
+const ncat = c => NCAT[c] || c;
+function newsBadge(){
+  const seen = new Set(sget('seenNews', [])), n = (UFC.news || []).filter(x => !seen.has(x.url)).length;
+  const b = document.querySelector('.tabbar [data-v="news"]'); if (!b) return;
+  b.querySelector('.tbadge')?.remove(); if (n && state.tab !== 'news') b.insertAdjacentHTML('beforeend', `<i class="tbadge">${n > 9 ? '9+' : n}</i>`);
+}
+const _renderNews = renderNews;
+renderNews = function(){
+  _renderNews();
+  const list = UFC.news || []; if (!list.length) return;
+  store.set('seenNews', list.map(x => x.url)); newsBadge();
+  const cats = ['전체', ...new Set(list.map(n => n.cat).filter(Boolean))];
+  if (cats.length > 2) $('#newsWrap').insertAdjacentHTML('afterbegin', `<div class="chips ncat">${cats.map(c => `<button class="chip" data-x="ncat" data-k="${xEsc(c)}" aria-pressed="${NEWS_CAT === c}">${xEsc(ncat(c))}</button>`).join('')}</div>`);
+  $('#newsWrap').querySelectorAll('a[href]').forEach(a => { if (READ.has(a.getAttribute('href'))) a.classList.add('read');
+    const sp = a.querySelector('.nk span'), c = sp?.textContent || ''; a.hidden = NEWS_CAT !== '전체' && c !== NEWS_CAT; if (sp) { sp.dataset.c = c; } });
+  $('#newsWrap').querySelectorAll('.nk span[data-c]').forEach(sp => { sp.textContent = ncat(sp.dataset.c); });
+};
+document.addEventListener('click', e => { const a = e.target.closest('#newsWrap a[href]'); if (!a) return; READ.add(a.getAttribute('href')); store.set('readNews', [...READ].slice(-300)); a.classList.add('read'); });
+
+/* ── 챔피언: 다음 방어전 · 랭킹 변동 */
+const _renderChamps = renderChamps;
+renderChamps = function(){
+  _renderChamps();
+  if (state.chK !== 'ufc' || !(UFC.rankings || []).length) return;
+  $('#champWrap').querySelectorAll('.chead[data-f]').forEach(h => { const nx = nextOf(h.dataset.f); if (!nx || nx.f.done) return;
+    h.querySelector('div')?.insertAdjacentHTML('beforeend', `<div class="cnext">${titleOf(nx.f, nx.e) ? '다음 방어전' : '다음 경기'} · vs ${xEsc(disp(nx.op.name))} · D-${Math.max(0, daysTo(nx.f.date || nx.e.date))}</div>`); });
+  const mv = UFC.rankings.filter(g => !g.p4p).flatMap(g => (g.list || []).filter(x => x.chg).map(x => ({ ...x, div:g.div }))).sort((a, b) => Math.abs(b.chg) - Math.abs(a.chg)).slice(0, 8);
+  if (mv.length) $('#champWrap').insertAdjacentHTML('afterbegin', `<div class="section-h" style="margin-top:8px"><h2>이번 랭킹 변동</h2><span>지난 발표 대비</span></div><div class="movers">${mv.map(x => `<button data-f="${xEsc(x.name)}">${avatar(x.name)}<b>${xEsc(disp(x.name))}</b><span>${xEsc(DIVK?.[x.div] || x.div)} #${x.rank}</span><em class="${x.chg > 0 ? 'up' : 'dn'}">${x.chg > 0 ? '▲' : '▼'}${Math.abs(x.chg)}</em></button>`).join('')}</div>`);
+};
+
+/* ── 레전드: 오늘의 레전드 · 무작위 · 연대 */
+let ERA = 'all';
+const dayN = () => Math.floor((Date.now() + 9 * 36e5) / 864e5);
+const _renderLegends = renderLegends;
+renderLegends = function(){
+  _renderLegends();
+  const pool = LEGENDS.filter(l => state.legendK === 'all' || l.sport === state.legendK); if (!pool.length) return;
+  const td = pool[dayN() % pool.length];
+  const eras = [['all', '전체'], ['a', '2011–2015'], ['b', '2016–2020'], ['c', '2021–']];
+  $('#legendWrap').insertAdjacentHTML('afterbegin', `<div class="lg-today"><button class="otd" data-legend="${td.i}"><small>오늘의 레전드 · ${td.date.slice(0, 4)} ${xEsc(td.org)}</small><b>${xEsc(td.hook)}</b><span>${xEsc(disp(td.a))} ${td.draw ? 'vs' : 'def.'} ${xEsc(disp(td.b))}</span></button>
+    <button class="chip" data-x="randlegend">${ico.dice}무작위로 한 경기</button></div><div class="chips era">${eras.map(([k, l]) => `<button class="chip" data-x="era" data-k="${k}" aria-pressed="${ERA === k}">${l}</button>`).join('')}</div>`);
+  const inEra = y => ERA === 'all' || (ERA === 'a' ? y <= 2015 : ERA === 'b' ? y >= 2016 && y <= 2020 : y >= 2021);
+  let cur = null;
+  $('#legendWrap .tl')?.childNodes.forEach(n => { if (n.nodeType !== 1) return; if (n.classList.contains('tl-year')) { cur = +n.textContent; n.hidden = !inEra(cur); } else n.hidden = !inEra(cur); });
+};
+
+/* ── 선수 탭: 오늘의 선수 · 드림 매치 */
+const DREAMS = [['Jon Jones', 'Tom Aspinall'], ['Islam Makhachev', 'Ilia Topuria'], ['Khabib Nurmagomedov', 'Ilia Topuria'], ['Alex Pereira', 'Jon Jones'], ['Khamzat Chimaev', 'Alex Pereira'], ['Conor McGregor', 'Ilia Topuria'], ['Valentina Shevchenko', 'Zhang Weili'], ['Merab Dvalishvili', 'Ilia Topuria'], ['Chan Sung Jung', 'Max Holloway'], ['Georges St-Pierre', 'Kamaru Usman'], ['Anderson Silva', 'Israel Adesanya'], ['Francis Ngannou', 'Jon Jones']];
+function fightersTop(){
+  const pool = FIGHTERS.filter(f => f.sport === 'mma' && f.id); if (!pool.length) return '';
+  const f = pool[dayN() % pool.length];
+  const dm = DREAMS.filter(([a, b]) => famous(a) && famous(b));
+  return `<button class="fotd" data-f="${xEsc(f.name)}"><div class="im">${avatar(f.name, f.id)}</div><div><small>오늘의 선수</small><b>${xEsc(f.ko)}</b><span>${xEsc(f.org)} ${xEsc(f.div)} · ${xEsc(f.tag)}</span><p>${xEsc(f.note)}</p></div></button>
+    ${dm.length ? `<div class="section-h"><h2>드림 매치</h2><button class="s" data-x="randvs">${ico.dice} 무작위</button></div><div class="dms">${dm.map(([a, b]) => `<button class="dm" data-x="vs" data-a="${xEsc(a)}" data-b="${xEsc(b)}"><div class="dm-f">${avatar(a)}${avatar(b)}</div><b>${xEsc(disp(a))}</b><span>vs</span><b>${xEsc(disp(b))}</b></button>`).join('')}</div>` : ''}`;
+}
+const _renderFighters = renderFighters;
+renderFighters = function(){
+  _renderFighters();
+  if (state.q || state.fK !== 'all') return;
+  $('#fightersWrap').insertAdjacentHTML('afterbegin', fightersTop());
+};
+
+/* ── 검색: 인기 검색 · 하이라이트 */
+const HOT = ['Islam Makhachev', 'Ilia Topuria', 'Alex Pereira', 'Jon Jones', 'Tom Aspinall', 'Khamzat Chimaev', 'Chan Sung Jung', 'Merab Dvalishvili'];
+const _searchHTML = searchHTML;
+searchHTML = function(q){
+  let s = _searchHTML(q); const t = String(q || '').trim();
+  if (!t) return `<div class="card-sec">인기 검색</div><div class="qchips">${HOT.filter(famous).map(n => `<button class="chip" data-q="${xEsc(disp(n))}">${xEsc(disp(n))}</button>`).join('')}</div>` + s;
+  const re = new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  return s.replace(/>([^<]+)</g, (m, x) => '>' + x.replace(re, '<mark>$&</mark>') + '<');
+};
+const _saveQ = saveQ; saveQ = function(){ _saveQ(); bump('search'); };
+const _openLegend = openLegend; openLegend = function(i){ _openLegend(i); const s = new Set(sget('seenLeg', [])); s.add(i); store.set('seenLeg', [...s]); };
+const _openVersus = openVersus; openVersus = function(a, b){ _openVersus(a, b); bump('vs'); };
+const _shareLink = shareLink; shareLink = function(...a){ bump('share'); return _shareLink(...a); };
+
+/* ── 업적 */
+function badges(){
+  const s = pickStats(), P = Object.values(state.picks), v = X.visit || {};
+  return [
+    ['첫 예측', '경기 하나를 예측했어요', P.length >= 1],
+    ['예측 10경기', '열 경기를 예측했어요', P.length >= 10],
+    ['예측 50경기', '쉰 경기를 예측했어요', P.length >= 50],
+    ['3연속 적중', '세 경기 연속으로 맞혔어요', s.best >= 3],
+    ['5연속 적중', '다섯 경기 연속으로 맞혔어요', s.best >= 5],
+    ['언더독 사냥', '승률 40% 미만 선수의 승리를 맞혔어요', P.some(p => p.res === 'hit' && p.wp != null && p.wp < 40)],
+    ['방법까지 적중', '승자와 승리 방법을 모두 맞혔어요', P.some(p => p.res === 'hit' && p.how && p.how === howOfMethod(p.method))],
+    ['팬심', '선수 다섯 명을 즐겨찾기했어요', state.favs.size >= 5],
+    ['퀴즈 만점', '격투기 퀴즈 5문제를 모두 맞혔어요', sget('quizBest', 0) >= 5],
+    ['단골', '3일 연속 방문했어요', (v.best || 0) >= 3],
+    ['올빼미 관전', '새벽(0–6시)에 앱을 열었어요', !!CNT.night],
+    ['역사 탐방', '레전드 매치를 다섯 경기 봤어요', sget('seenLeg', []).length >= 5],
+    ['드림 매치 메이커', '가상 매치업을 세 번 만들었어요', (CNT.vs || 0) >= 3],
+    ['전도사', '코너 화면을 공유했어요', (CNT.share || 0) >= 1],
+    ['탐정', '검색을 열 번 했어요', (CNT.search || 0) >= 10],
+    ['기록가', '선수 메모를 남겼어요', Object.values(MEMO).some(Boolean)]
+  ].map(([t, d, ok]) => ({ t, d, ok }));
+}
+
+/* ── MY 확장 */
+const _myHTML = myHTML;
+myHTML = function(){
+  let s = _myHTML();
+  const pts = totalPts(), [tier, tc] = tierOf(pts), next = [30, 70, 150, 300].find(x => x > pts), bs = badges(), got = bs.filter(b => b.ok).length, v = X.visit || {}, set = SET();
+  const al = Object.entries(ALERTS).filter(([k]) => findFight(k) && !findFight(k).f.done);
+  const top = `<div class="ptsbar ${tc}"><div><small>예측 포인트</small><b>${pts}<span>점</span></b></div><div class="tier"><em>${tier}</em><span>${next ? `다음 등급까지 ${next - pts}점` : '최고 등급'}</span></div><div class="pb"><i style="width:${next ? Math.round(pts / next * 100) : 100}%"></i></div><p>적중 10점 · 승리 방법까지 맞히면 +5 · 승률 40% 미만 선수 적중 +5</p></div>
+    <div class="stats my4"><div class="stat"><b>${v.streak || 1}</b><small>연속 방문</small></div><div class="stat"><b>${v.days || 1}</b><small>방문한 날</small></div><div class="stat"><b>${got}/${bs.length}</b><small>업적</small></div><div class="stat"><b>${sget('quizBest', 0)}/5</b><small>퀴즈 최고</small></div></div>
+    <div class="my-tools"><button data-x="quiz">${ico.quiz}<b>격투기 퀴즈</b><span>5문제</span></button><button data-x="guide">${ico.book}<b>입문 가이드</b><span>용어·체급·채점</span></button><button data-x="keys">${ico.key}<b>단축키</b><span>컴퓨터용</span></button></div>
+    <div class="card-sec">업적 ${got}/${bs.length}</div><div class="bdg">${bs.map(b => `<div class="${b.ok ? 'ok' : ''}" title="${xEsc(b.d)}"><i>${b.ok ? '★' : '☆'}</i><b>${xEsc(b.t)}</b><span>${xEsc(b.d)}</span></div>`).join('')}</div>
+    ${al.length ? `<div class="card-sec">알림 받는 경기 ${al.length}</div><div class="group">${al.map(([k, a]) => `<button class="row" data-mu="${k}"><span class="bell-i">${ico.bell}</span><span class="main"><span class="t">${xEsc(disp(a.a))} vs ${xEsc(disp(a.b))}</span><span class="s">${kst(a.date, { month:'numeric', day:'numeric', weekday:'short', hour:'numeric', minute:'2-digit' })}</span></span>${chev}</button>`).join('')}</div>` : ''}`;
+  s = s.replace('<div class="stats my4">', top + '<div class="stats my4">');
+  const seg = (k, opts) => `<div class="seg mini-seg">${opts.map(([v2, l]) => `<button data-x="set" data-k="${k}" data-v="${v2}" aria-pressed="${(set[k] || '') === v2}">${l}</button>`).join('')}</div>`;
+  const sw = (k, lab, sub) => `<div class="set"><span>${lab}${sub ? `<small>${sub}</small>` : ''}</span><button class="switch" data-x="tog" data-k="${k}" aria-pressed="${!!set[k]}" aria-label="${lab}"><i></i></button></div>`;
+  const cache = (() => { let n = 0; try { Object.keys(localStorage).forEach(k => { if (k.startsWith('corner:')) n += (localStorage.getItem(k) || '').length * 2; }); } catch {} return n > 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.round(n / 1024) + 'KB'; })();
+  const more = `
+      <div class="set col"><span>글자 크기</span>${seg('fs', [['s', '작게'], ['', '보통'], ['l', '크게'], ['xl', '아주 크게']])}</div>
+      <div class="set col"><span>시작 화면</span>${seg('start', [['', '일정'], ['results', '결과'], ['fighters', '선수'], ['last', '마지막 탭']])}</div>
+      ${sw('h24', '24시간제', '오후 9:00 대신 21:00')}
+      ${sw('spoil', '결과 가리기', '승자·결과를 눌러야 보여요. 나중에 몰아 볼 때')}
+      ${sw('keepOrg', '단체 필터 기억', '일정 탭에서 고른 단체를 다음에도 유지')}
+      ${sw('wake', '라이브 중 화면 켜두기', '진행 중인 대회가 있을 때 화면이 꺼지지 않아요')}
+      ${sw('calm', '움직임 줄이기', '애니메이션을 끄고 바로 전환')}
+      ${sw('nohap', '진동 끄기', '버튼을 누를 때 짧은 진동')}
+      <div class="set"><span>백업 코드<small>예측·즐겨찾기·메모·설정을 다른 기기로 옮겨요</small></span><div class="row2"><button class="chip" data-x="backup">복사</button><button class="chip" data-x="restore">붙여넣기</button></div></div>
+      <div id="restoreBox" hidden><textarea id="restoreTxt" rows="3" placeholder="복사한 백업 코드를 붙여넣으세요"></textarea><button class="chip" data-x="restoreGo">이 코드로 복원</button></div>
+      <div class="set"><span>저장된 데이터 ${cache}<small>선수 상세 기록·지난 결과 캐시를 지워요. 예측과 설정은 남아요</small></span><button class="chip" data-x="clearcache">캐시 지우기</button></div>
+      <div class="set"><span>앱 정보<small>코너 v${X.v} · 일정 ${state.lastSync ? ago(state.lastSync) : '—'} 갱신 · UFC 데이터 ${UFC.updated ? ago(new Date(UFC.updated).getTime()) : '—'}</small></span></div>`;
+  s = s.replace(/(<div class="set"><span>예측 기록 지우기)/, more + '$1');
+  return s.replace(/(<button data-theme-set="dark"[^>]*>다크<\/button>)/, `$1<button data-theme-set="time" aria-pressed="${store.get('theme') === 'time'}">시간</button>`);
+};
+
+/* ── 백업 */
+function backupCode(){
+  const keys = ['favs', 'picks', 'memo', 'alerts', 'xset', 'theme', 'quizBest', 'cnt', 'visit', 'seenLeg'], o = {};
+  keys.forEach(k => { const v = store.get(k); if (v != null) o[k] = v; });
+  return 'CORNER1.' + btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+}
+function restoreCode(txt){
+  try {
+    const t = String(txt || '').trim(); if (!t.startsWith('CORNER1.')) throw 0;
+    const o = JSON.parse(decodeURIComponent(escape(atob(t.slice(8)))));
+    Object.entries(o).forEach(([k, v]) => store.set(k, v));
+    toast('복원했어요. 다시 불러올게요'); setTimeout(() => location.reload(), 900);
+  } catch { toast('백업 코드가 올바르지 않아요'); }
+}
+
+/* ── 퀴즈 */
+let QZ = null;
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function makeQuiz(){
+  const Q = [], mma = FIGHTERS.filter(f => f.sport === 'mma');
+  const pick = (arr, n, not) => shuffle(arr.filter(x => !not.includes(x))).slice(0, n);
+  const nick = mma.filter(f => f.nick);
+  shuffle(nick).slice(0, 2).forEach(f => { const o = pick(nick.map(x => x.nick), 3, [f.nick]); Q.push({ q:`${f.ko}의 별명은?`, a:f.nick, o:shuffle([f.nick, ...o]) }); });
+  const lg = LEGENDS.filter(l => !l.draw && l.sport === 'mma');
+  shuffle(lg).slice(0, 2).forEach(l => { const o = pick([...new Set(lg.flatMap(x => [x.a, x.b]))], 3, [l.a, l.b]); Q.push({ q:`${l.date.slice(0, 4)}년 ${l.org} "${l.hook}" — 이긴 선수는?`, a:disp(l.a), o:shuffle([l.a, l.b, ...o.slice(0, 2)]).map(disp) }); });
+  const rk = (UFC.rankings || []).filter(g => !g.p4p && g.champ);
+  if (rk.length >= 4) { const g = shuffle(rk)[0], o = pick(rk.map(x => x.champ.name), 3, [g.champ.name]); Q.push({ q:`UFC ${g.div} 현 챔피언은?`, a:disp(g.champ.name), o:shuffle([g.champ.name, ...o]).map(disp) }); }
+  const dv = mma.filter(f => f.div); while (Q.length < 5 && dv.length) { const f = shuffle(dv)[0], o = pick([...new Set(dv.map(x => x.div))], 3, [f.div]); if (o.length < 3) break; Q.push({ q:`${f.ko}의 주 체급은?`, a:f.div, o:shuffle([f.div, ...o]) }); }
+  return { list: shuffle(Q).slice(0, 5), i:0, score:0, ans:null };
+}
+function quizHTML(){
+  const z = QZ;
+  if (z.i >= z.list.length) { const best = Math.max(sget('quizBest', 0), z.score); store.set('quizBest', best);
+    return `<div class="qz-end"><b>${z.score}<small>/${z.list.length}</small></b><p>${z.score === 5 ? '만점! 진짜 격투기 마니아예요' : z.score >= 3 ? '꽤 잘 아시네요' : '레전드 탭을 둘러보면 다음엔 더 맞힐 거예요'}</p><span>최고 기록 ${best}/5</span><div class="row2"><button class="chip" data-x="quiz">다시 풀기</button><button class="chip ghost" data-goto="legends" data-close>레전드 보러 가기</button></div></div>`; }
+  const q = z.list[z.i];
+  return `<div class="qz"><div class="qz-p"><span>${z.i + 1} / ${z.list.length}</span><span>맞힌 문제 ${z.score}</span></div><div class="qz-bar"><i style="width:${z.i / z.list.length * 100}%"></i></div><h3>${xEsc(q.q)}</h3>
+    <div class="qz-o">${q.o.map((o, i) => `<button data-x="qa" data-i="${i}" class="${z.ans == null ? '' : o === q.a ? 'ok' : z.ans === i ? 'no' : 'dim'}" ${z.ans == null ? '' : 'disabled'}>${xEsc(o)}</button>`).join('')}</div>
+    ${z.ans != null ? `<button class="chip qz-n" data-x="qn">${z.i + 1 === z.list.length ? '결과 보기' : '다음 문제'}</button>` : ''}</div>`;
+}
+function openQuiz(){ QZ = makeQuiz(); if (QZ.list.length < 3) return toast('퀴즈를 만들 데이터가 아직 부족해요'); openSheet('격투기 퀴즈', quizHTML(), $('#sheet').classList.contains('on')); }
+const redrawQuiz = () => { $('#sheetBody').innerHTML = quizHTML(); sheetSave(); };
+
+/* ── 입문 가이드 */
+const TERMS = [['KO', '타격으로 상대가 의식을 잃어 경기가 끝남'], ['TKO', '상대가 방어하지 못한다고 보고 심판이 경기를 멈춤'], ['서브미션', '조르기·꺾기로 상대가 탭(항복)하게 만듦'], ['리어 네이키드 초크', '등 뒤에서 팔로 목을 감아 조르는 기술'], ['길로틴 초크', '앞에서 상대 머리를 겨드랑이에 끼워 조르는 기술'], ['암바', '상대 팔꿈치를 반대로 꺾는 관절기'], ['트라이앵글 초크', '두 다리로 삼각형을 만들어 목과 팔을 함께 조름'], ['기무라', '어깨를 비트는 관절기. 일본 유도가 기무라 마사히코의 이름'], ['다스 초크', '상대 팔과 목을 함께 감아 조르는 기술'], ['힐 훅', '발뒤꿈치를 잡아 무릎 인대를 비트는 위험한 관절기'], ['트위스터', '목과 척추를 비트는 기술. 정찬성이 UFC 최초로 성공'], ['만장일치 판정', '심판 3명이 모두 같은 선수의 승리로 채점'], ['스플릿 판정', '심판 2명은 A, 1명은 B의 승리로 채점'], ['다수 판정', '심판 2명이 A의 승리, 1명은 무승부로 채점'], ['테이크다운', '상대를 바닥에 넘어뜨리는 기술'], ['그라운드 앤 파운드', '위에서 누른 채 주먹·팔꿈치로 때리는 전략'], ['클린치', '서로 붙잡고 엉킨 자세. 무릎과 더티 복싱이 나옴'], ['오소독스·사우스포', '왼발이 앞이면 오소독스, 오른발이 앞이면 사우스포'], ['카프 킥', '종아리를 차서 상대의 발을 무너뜨리는 로우킥'], ['노 콘테스트(NC)', '반칙·약물 등으로 결과가 무효가 된 경기'], ['계약 체중', '체급 한도 대신 두 선수가 합의한 체중으로 치르는 경기'], ['잠정 챔피언', '정식 챔피언이 오래 못 뛸 때 만드는 임시 벨트'], ['언디스퓨티드', '복싱 4대 기구 벨트를 한 명이 모두 가진 상태'], ['P4P', '체급을 무시하고 실력만으로 매긴 순위'], ['파이트 나이트', 'UFC의 번호 없는 대회. 번호 대회(PPV)보다 규모가 작음']];
+const DIVS = [['스트로급', 52.2, 115], ['플라이급', 56.7, 125], ['밴텀급', 61.2, 135], ['페더급', 65.8, 145], ['라이트급', 70.3, 155], ['웰터급', 77.1, 170], ['미들급', 83.9, 185], ['라이트헤비급', 93.0, 205], ['헤비급', 120.2, 265]];
+const ORGS = [['UFC', '세계 최대 MMA 단체. 미국 라스베이거스 본사, 옥타곤(8각 케이지) 사용'], ['PFL', '시즌제 리그와 플레이오프로 우승자를 가리는 MMA 단체. 2023년 벨라토르를 인수'], ['RIZIN', '일본 최대 MMA 단체. 링에서 경기하고 사커킥이 허용되는 등 규칙이 다름'], ['블랙컴뱃', '한국의 MMA 단체. 넘버 대회와 챔피언스리그로 운영'], ['ONE', '싱가포르 기반 아시아 최대 단체. MMA·킥복싱·무에타이를 함께 운영'], ['복싱 4대 기구', 'WBA·WBC·IBF·WBO. 체급마다 각자 챔피언을 따로 둠']];
+let GT = 'terms';
+function guideHTML(){
+  const tabs = [['terms', '용어'], ['divs', '체급'], ['score', '채점'], ['orgs', '단체']];
+  const body = GT === 'terms' ? `<div class="group gd">${TERMS.map(([t, d]) => `<div class="gd-r"><b>${t}</b><span>${d}</span></div>`).join('')}</div>`
+    : GT === 'divs' ? `<div class="group gd"><div class="gd-t h"><span>체급</span><span>kg</span><span>lb</span></div>${DIVS.map(([n, k, l]) => `<div class="gd-t"><b>${n}</b><span>${k.toFixed(1)}</span><span>${l}</span></div>`).join('')}</div><p class="foot">UFC 기준 체중 한도예요. 여성부는 스트로급~페더급. 계체에서 1lb까지 초과를 허용하고(타이틀전 제외), 넘기면 벌금을 내고 계약 체중 경기가 돼요.</p>`
+    : GT === 'score' ? `<div class="group gd"><div class="gd-r"><b>라운드</b><span>한 라운드 5분. 일반 경기 3라운드, 메인 이벤트와 타이틀전은 5라운드</span></div><div class="gd-r"><b>10점 필수제</b><span>라운드마다 이긴 선수 10점, 진 선수 9점. 압도하면 10-8, 일방적이면 10-7</span></div><div class="gd-r"><b>채점 기준</b><span>① 효과적인 타격·그래플링 ② 공격성 ③ 케이지 장악. 앞 기준에서 차이가 없을 때만 다음 기준을 봐요</span></div><div class="gd-r"><b>심판 3명</b><span>각자 채점해 합계로 판정. 3명 모두 같으면 만장일치, 2:1이면 스플릿</span></div><div class="gd-r"><b>주요 반칙</b><span>낭심·뒤통수·척추 가격, 그라운드 상대 머리 킥(UFC), 눈 찌르기, 케이지 잡기</span></div></div>`
+    : `<div class="group gd">${ORGS.map(([t, d]) => `<div class="gd-r"><b>${t}</b><span>${d}</span></div>`).join('')}</div>`;
+  return `<div class="seg gd-tabs">${tabs.map(([k, l]) => `<button data-x="gt" data-k="${k}" aria-pressed="${GT === k}">${l}</button>`).join('')}</div>${body}`;
+}
+const KEYS = [['1–6', '탭 이동 (일정·결과·뉴스·챔피언·레전드·선수)'], ['/ 또는 Ctrl+K', '검색'], ['M', 'MY 열기'], ['R', '새로고침'], ['Q', '퀴즈'], ['G', '입문 가이드'], ['T', '맨 위로'], ['?', '단축키 보기'], ['Esc', '열린 화면 닫기']];
+const keysHTML = () => `<div class="group gd">${KEYS.map(([k, d]) => `<div class="gd-r keys"><kbd>${k}</kbd><span>${d}</span></div>`).join('')}</div>`;
+
+/* ── 라이브 표시 · 동기화 진행 바 · 오프라인 · 맨 위로 · 탭 스크롤 기억 */
+function liveMarks(){
+  const n = state.live.length;
+  document.title = n ? `● LIVE · 코너 격투기` : '코너 격투기';
+  const b = document.querySelector('.tabbar [data-v="schedule"]'); if (b) b.classList.toggle('has-live', n > 0);
+  wakeCheck();
+}
+document.body.insertAdjacentHTML('beforeend', `<div class="xbar" id="xbar"></div><div class="offline" id="offline" hidden>오프라인이에요 · 저장된 정보만 보여요</div><button class="totop" id="totop" aria-label="맨 위로" hidden>${ico.up}</button>`);
+new MutationObserver(() => $('#xbar').classList.toggle('on', $('#sync').classList.contains('busy'))).observe($('#sync'), { attributes:true, attributeFilter:['class'] });
+const netUI = () => { $('#offline').hidden = navigator.onLine; };
+window.addEventListener('online', netUI); window.addEventListener('offline', netUI); netUI();
+window.addEventListener('scroll', () => { $('#totop').hidden = scrollY < 900; }, { passive:true });
+$('#totop').addEventListener('click', () => { buzz(5); window.scrollTo({ top:0, behavior: SET().calm ? 'auto' : 'smooth' }); });
+const SCROLL = {};
+const _go = go;
+go = function(tab){
+  const prev = state.tab; SCROLL[prev] = scrollY;
+  _go(tab); store.set('lastTab', tab);
+  if (tab === 'news') { const b = document.querySelector('.tabbar [data-v="news"] .tbadge'); b?.remove(); }
+  if (prev !== tab && SCROLL[tab]) requestAnimationFrame(() => window.scrollTo({ top:SCROLL[tab] }));
+};
+const _enter = enter; enter = function(el, soft){ if (SET().calm) return; _enter(el, soft); };
+const _sync = sync;
+let firstSync = true;
+sync = async function(...a){
+  const r = await _sync(...a);
+  liveMarks(); alertTick();
+  if (firstSync) { firstSync = false;
+    const pv = X.prevVisit; if (pv && Date.now() - pv > 6 * 36e5) { const n = state.recent.filter(e => new Date(e.date).getTime() > pv && new Date(e.date) < Date.now()).length; if (n) setTimeout(() => toast(`다시 오셨네요! 그 사이 ${n}개 대회 결과가 나왔어요`), 1200); }
+    loadUFC().then(newsBadge).catch(() => {});
+  }
+  return r;
+};
+
+/* ── 결과 가리기: 눌러서 보기 */
+document.addEventListener('click', e => {
+  if (!document.body.classList.contains('nospoil')) return;
+  const t = e.target.closest('.result, .mres, .foot2 .mthd, .pk-res'); if (!t || t.classList.contains('shown')) return;
+  e.preventDefault(); e.stopPropagation(); t.classList.add('shown');
+}, true);
+
+/* ── 확장 클릭 · 입력 처리 */
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('[data-x]'); if (!t) return;
+  const d = t.dataset, x = d.x;
+  if (x === 'how') return setHow(d.k, d.h);
+  if (x === 'alert') return toggleAlert(d.k);
+  if (x === 'autopick') return autoPick(d.k);
+  if (x === 'clearev') return clearEv(d.k, t);
+  if (x === 'copycard') return copyCard(d.k);
+  if (x === 'qf') { QF.has(d.k) ? QF.delete(d.k) : QF.add(d.k); t.setAttribute('aria-pressed', QF.has(d.k)); buzz(5); return applyQF(); }
+  if (x === 'vs') { buzz(); return openVersus(d.a, d.b); }
+  if (x === 'randvs') { const dm = DREAMS.filter(([a, b]) => famous(a) && famous(b)); const p = dm[Math.floor(Math.random() * dm.length)]; return p && openVersus(p[0], p[1]); }
+  if (x === 'randlegend') { const pool = LEGENDS.filter(l => state.legendK === 'all' || l.sport === state.legendK); buzz(); return openLegend(pool[Math.floor(Math.random() * pool.length)].i); }
+  if (x === 'era') { ERA = d.k; buzz(5); return renderLegends(); }
+  if (x === 'ncat') { NEWS_CAT = d.k; buzz(5); return renderNews(); }
+  if (x === 'quiz') { buzz(); return openQuiz(); }
+  if (x === 'qa') { if (QZ.ans != null) return; QZ.ans = +d.i; const q = QZ.list[QZ.i]; if (q.o[QZ.ans] === q.a) { QZ.score++; buzz(15); } else buzz([10, 40, 10]); return redrawQuiz(); }
+  if (x === 'qn') { QZ.i++; QZ.ans = null; return redrawQuiz(); }
+  if (x === 'guide') { GT = 'terms'; return openSheet('입문 가이드', guideHTML(), $('#sheet').classList.contains('on')); }
+  if (x === 'gt') { GT = d.k; $('#sheetBody').innerHTML = guideHTML(); return sheetSave(); }
+  if (x === 'keys') return openSheet('단축키', keysHTML(), $('#sheet').classList.contains('on'));
+  if (x === 'set') { setX(d.k, d.v); buzz(5); return redrawMy(); }
+  if (x === 'tog') { setX(d.k, !SET()[d.k]); buzz(5); if (d.k === 'spoil' || d.k === 'h24') { renderSchedule(); if (state.tab === 'results') renderResults(); } return redrawMy(); }
+  if (x === 'backup') { const c = backupCode(); return navigator.clipboard?.writeText(c).then(() => toast('백업 코드를 복사했어요. 다른 기기의 MY에서 붙여넣으세요')).catch(() => toast('복사할 수 없는 환경이에요')); }
+  if (x === 'restore') { const b = $('#restoreBox'); b.hidden = !b.hidden; if (!b.hidden) $('#restoreTxt').focus(); return; }
+  if (x === 'restoreGo') return restoreCode($('#restoreTxt').value);
+  if (x === 'clearcache') { try { Object.keys(localStorage).filter(k => /^corner:(det:|y:|recs$|detIdx$)/.test(k)).forEach(k => localStorage.removeItem(k)); } catch {} DETAIL.clear(); toast('캐시를 지웠어요'); return redrawMy(); }
+});
+document.addEventListener('input', e => {
+  const m = e.target.closest?.('[data-memo]'); if (!m) return;
+  MEMO[m.dataset.memo] = m.value.trim(); store.set('memo', MEMO); m.textContent = m.value; sheetSave();
+});
+document.addEventListener('keydown', e => {
+  if (e.target.closest?.('input,textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tabs = ['schedule', 'results', 'news', 'champs', 'legends', 'fighters'], k = e.key;
+  if (/^[1-6]$/.test(k)) { if ($('#sheet').classList.contains('on')) closeSheet(); return go(tabs[+k - 1]); }
+  const m = { m:() => openMy(), r:() => sync(true), q:() => openQuiz(), g:() => openSheet('입문 가이드', (GT = 'terms', guideHTML()), false), t:() => window.scrollTo({ top:0, behavior:'smooth' }), '?':() => openSheet('단축키', keysHTML(), false) }[k.toLowerCase()];
+  if (m) { e.preventDefault(); m(); }
+});
+applyX();
+setBadge();
 
 /* ───────── 시작 */
 try { const c = store.get('champs'); if (c) { Object.assign(CH, c); indexChamps(); } } catch {}
